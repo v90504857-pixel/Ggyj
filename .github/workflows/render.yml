@@ -1,0 +1,47 @@
+name: Render "The Bell" video
+on:
+  workflow_dispatch: {}
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      VIDEO: 03_bell
+      TOTAL: "1592"            # frames = ceil(53.055 s x 30 fps); change only if the voice changes
+      RF_BROWSER_FLAGS: ""      # empty = use Remotion's own headless Chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: System packages (Chrome libs + ffmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libnss3 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libgbm-dev libasound2t64 libxrandr2 libxkbcommon-dev libxfixes3 libxcomposite1 libxdamage1 libcups2 libpango-1.0-0 libcairo2
+          pip install numpy
+      - name: Install + checks
+        run: |
+          npm install --no-audit --no-fund
+          npx remotion browser ensure
+          npm run gates
+      - name: Bundle
+        run: npx remotion bundle src/index.ts --out-dir "$HOME/bundle"
+      - name: Render frames (one worker per CPU core, resumable)
+        run: |
+          N=$(nproc); PER=$(( (TOTAL + N - 1) / N ))
+          for i in $(seq 0 $((N-1))); do
+            A=$((i*PER)); B=$(( (i+1)*PER - 1 )); [ $B -gt $((TOTAL-1)) ] && B=$((TOTAL-1))
+            [ $A -le $B ] && python3 src/engine/tools/render_frames.py "$HOME/bundle" out/frames $A $B 60 &
+          done
+          wait
+      - name: Sound effects + final MP4
+        run: |
+          npx tsx --tsconfig src/videos/03_bell/tsconfig.json src/engine/tools/sfx_dump.ts out/sfx.json
+          python3 src/engine/tools/mix_sfx.py public/bell/voice.wav out/sfx.json public/sfx out/mix.wav 0.30 53.1
+          python3 src/engine/tools/assemble.py out/frames out/mix.wav out/the_bell.mp4 "$TOTAL"
+          python3 src/engine/tools/final_check.py out/the_bell.mp4 public/bell/voice.wav || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: the_bell_mp4
+          path: out/the_bell.mp4
